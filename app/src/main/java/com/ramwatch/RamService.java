@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 public class RamService extends Service {
-    static final String CH = "ram";
+    static final String CH = "ram", CH_ALERT = "alerts";
     static final int ID = 1;
     static boolean running = false;
 
@@ -27,6 +27,13 @@ public class RamService extends Service {
     private Canvas cv;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Overlay overlay;
+
+    // Battery drain rate and alerts, driven by Android's battery broadcasts (no polling)
+    private long drT0, hotAt;
+    private int drL0 = -1, ticks;
+    private final BroadcastReceiver batRx = new BroadcastReceiver() {
+        public void onReceive(Context c, Intent b) { onBattery(b); }
+    };
 
     // Signals for helpful suggestions; kept in memory, saved once a minute
     private long hotSince;
@@ -81,6 +88,9 @@ public class RamService extends Service {
             ch.setShowBadge(false);
             ch.setSound(null, null);
             nm.createNotificationChannel(ch);
+            NotificationChannel al = new NotificationChannel(CH_ALERT, "Battery alerts", NotificationManager.IMPORTANCE_DEFAULT);
+            al.setShowBadge(false);
+            nm.createNotificationChannel(al);
             nb = new Notification.Builder(this, CH);
         } else {
             nb = new Notification.Builder(this).setPriority(Notification.PRIORITY_LOW);
@@ -99,6 +109,45 @@ public class RamService extends Service {
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(screen, f);
+        registerReceiver(batRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+    }
+
+    private void onBattery(Intent b) {
+        int pct = Stats.batPct(b);
+        if (pct < 0) return;
+        boolean plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        long now = System.currentTimeMillis();
+
+        // Drain rate: % lost per hour while unplugged, over a recent window of at least 10 minutes
+        if (plugged) drL0 = -1;
+        else if (drL0 < 0 || pct > drL0) { drL0 = pct; drT0 = now; }
+        else if (drL0 - pct >= 2 && now - drT0 >= 10 * 60_000L) {
+            p.edit().putFloat("dr", (drL0 - pct) * 3_600_000f / (now - drT0)).putLong("dr_at", now).apply();
+            if (now - drT0 > 2 * 3_600_000L) { drL0 = pct; drT0 = now; }
+        }
+
+        // Charge limit alert, once per charge
+        if (p.getBoolean("al_chg", false)) {
+            boolean done = p.getBoolean("al_done", false);
+            if (!plugged) { if (done) p.edit().putBoolean("al_done", false).apply(); }
+            else if (!done && pct >= p.getInt("al_lim", 80)) {
+                p.edit().putBoolean("al_done", true).apply();
+                alert(2, "Charged to " + pct + "%", "You can unplug now to help your battery last longer.");
+            }
+        }
+        // Heat alert, at most every 30 minutes
+        float t = Stats.batTemp(b);
+        if (p.getBoolean("al_hot", false) && t >= p.getInt("al_temp", 42) && now - hotAt > 30 * 60_000L) {
+            hotAt = now;
+            alert(3, "Your phone is running hot", "Battery is at " + Stats.fmt1(t) + "°C. Closing games or heavy apps helps it cool down.");
+        }
+    }
+
+    private void alert(int id, String title, String text) {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CH_ALERT) : new Notification.Builder(this);
+        b.setSmallIcon(R.drawable.ic_ram).setContentTitle(title).setContentText(text).setAutoCancel(true)
+         .setContentIntent(PendingIntent.getActivity(this, id, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE));
+        nm.notify(id, b.build());
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -126,6 +175,8 @@ public class RamService extends Service {
                 || (ov && (Stats.on(p, Stats.OV, 5) || Stats.on(p, Stats.OV, 6)))) ? Stats.battery(this) : null;
         setFps(ov && Stats.on(p, Stats.OV, 0));
         trackSignals(bat, usedPct);
+        Stats.today(p);
+        if (ticks++ % 15 == 0) Widget.push(this, usedPct, avail, total, cpu, bat);
         if (ov) overlay.show(overlayItems(usedPct, cpu, bat), p.getInt("ov_pos", 2), p.getInt("ov_x", 0), p.getInt("ov_y", 0)); else overlay.hide();
 
         if (Stats.on(p, 0)) parts.add("RAM " + Stats.gb(avail) + " free (" + (100 - usedPct) + "%)" + (mi.lowMemory ? " ⚠" : ""));
@@ -234,6 +285,7 @@ public class RamService extends Service {
         overlay.hide();
         overlay.hideStatus();
         unregisterReceiver(screen);
+        unregisterReceiver(batRx);
         super.onDestroy();
     }
 

@@ -4,12 +4,17 @@
 No ads. No subscriptions. No tracking. Ever.
 
 ## Features
-- **Live dashboard** in a glass-style UI: RAM, CPU load and clocks, GPU, battery, storage, network
+- **Live dashboard** with a modern Material You look: colours follow your wallpaper (Android 12+), light and dark themes, plus the classic Glass theme
+- **Live graphs**: RAM ring and 60-second mini graphs for RAM, CPU, network and battery temperature
 - **Hardware info** like CPU-Z: SoC, cores, GPU renderer, display, kernel, Android version
 - **Status bar value**: RAM %, CPU %, battery temperature or network speed next to the clock
 - **Pinned notification** with the stats you choose
 - **Game overlay**: a slim, colour-coded pill (FPS, CPU, RAM, temperatures, speed) over any game or app
-- **Network**: live download/upload speed, Wi-Fi and mobile signal, link speed, band
+- **Network**: live download/upload speed, today's Wi-Fi and mobile data use, signal, link speed, band
+- **Battery**: drain rate and time left, alerts when charged to your limit or when the phone runs hot
+- **Home-screen widget** and **Quick Settings tiles** (pin RAM Watch, toggle the game overlay)
+- **Drag the overlay** into place, with size and opacity options
+- **Copy or share a device report** from the Hardware tab
 - Pauses when the screen is off. Android 7 to 15.
 
 ## Get it — convenience or control

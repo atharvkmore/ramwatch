@@ -5,6 +5,7 @@ import android.content.*;
 import android.content.res.ColorStateList;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.net.NetworkCapabilities;
 import android.net.TrafficStats;
 import android.os.*;
@@ -12,14 +13,15 @@ import android.util.DisplayMetrics;
 import android.view.*;
 import android.widget.*;
 import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
-    static final int BLUE = 0xFF0A84FF, GREEN = 0xFF30D158, ORANGE = 0xFFFF9F0A, PURPLE = 0xFFBF5AF2,
-            PINK = 0xFFFF375F, TEAL = 0xFF64D2FF, DIM = 0x99FFFFFF;
-    static final String[] TAB_ICON = {"◉", "▣", "⚡", "⇅", "⚙"};
+    static final int[] TAB_ICON = {R.drawable.ic_tab_home, R.drawable.ic_tab_hw, R.drawable.ic_tab_bat,
+            R.drawable.ic_tab_net, R.drawable.ic_tab_set};
     static final String[] TAB_NAME = {"Home", "Hardware", "Battery", "Network", "Settings"};
 
-    static final class Tile { TextView val, sub; ProgressBar bar; }
+    static final class Tile { TextView val, sub; ProgressBar bar; Spark spark; int color; }
 
     private final Handler h = new Handler(Looper.getMainLooper());
     private final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
@@ -27,20 +29,28 @@ public class MainActivity extends Activity {
     private ActivityManager am;
     private BatteryManager bm;
     private SharedPreferences p;
+    private Theme t;
     private final ScrollView[] scrolls = new ScrollView[5];
     private final LinearLayout[] pages = new LinearLayout[5];
     private final TextView[] tabs = new TextView[5];
+    private final ImageView[] tabIcons = new ImageView[5];
     private LinearLayout page;
     private int current = 0;
 
-    private TextView toggle, vUp, vSto, vCpuTemp, vGpuLoad, vBatStat, vBatHealth, vBatV, vBatCur, vBatTech,
-            vNetType, vOp, vBwD, vBwU, vRx, vTx, vWifiSig, vWifiLink, vWifiFreq, vCellSig;
+    private TextView vUp, vSto, vCpuTemp, vGpuLoad, vBatStat, vBatHealth, vBatV, vBatCur, vBatTech,
+            vNetType, vOp, vBwD, vBwU, vRx, vTx, vWifiSig, vWifiLink, vWifiFreq, vCellSig,
+            ramBig, ramSub, batTempVal, batTempSub, vDrain, vLeft, vDayWifi, vDayMob, vDayTot;
     private TextView[] vCore;
-    private Switch ovSwitch, sbtSwitch;
+    private ProgressBar[] barCore;
+    private long[] coreMax;
+    private Switch pinSwitch, ovSwitch, sbtSwitch;
+    private Ring ramRing, batRing;
+    private Spark ramSpark, batTempSpark;
     private LinearLayout sugCard;
     private TextView sugTitle, sugText;
     private String sugId, sugQuery;
-    private Tile tRam, tCpu, tBat, tNet, tBatLvl, tBatTemp, tDown, tUp;
+    private Tile tCpu, tBat, tNet, tDown, tUp;
+    private final ArrayList<Object> report = new ArrayList<>(); // Hardware tab: card titles and rows, for Copy/Share
 
     private final Runnable tick = new Runnable() {
         public void run() { refresh(); h.postDelayed(this, 1000); }
@@ -49,24 +59,32 @@ public class MainActivity extends Activity {
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
     @Override protected void onCreate(Bundle b) {
+        p = getSharedPreferences("p", 0);
+        t = new Theme(this);
+        setTheme(t.dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(b);
         am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
-        p = getSharedPreferences("p", 0);
 
         Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
-        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        int ui = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        if (!t.dark) {
+            ui |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (Build.VERSION.SDK_INT >= 26) ui |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        w.getDecorView().setSystemUiVisibility(ui);
 
-        // Background: deep gradient + soft colour glows (glass look without costly blur)
         FrameLayout root = new FrameLayout(this);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF0B1026, 0xFF1A1036, 0xFF06202B}));
-        glow(root, 0x990A84FF, Gravity.TOP | Gravity.START, -90, -60);
-        glow(root, 0x80BF5AF2, Gravity.CENTER_VERTICAL | Gravity.END, -120, 0);
-        glow(root, 0x6630D158, Gravity.BOTTOM | Gravity.START, -100, -40);
+        if (t.glass) {
+            // Classic look: deep gradient + soft colour glows (glass feel without costly blur)
+            root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    new int[]{0xFF0B1026, 0xFF1A1036, 0xFF06202B}));
+            glow(root, 0x990A84FF, Gravity.TOP | Gravity.START, -90, -60);
+            glow(root, 0x80BF5AF2, Gravity.CENTER_VERTICAL | Gravity.END, -120, 0);
+            glow(root, 0x6630D158, Gravity.BOTTOM | Gravity.START, -100, -40);
+        } else root.setBackgroundColor(t.bg);
 
         final LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -77,12 +95,12 @@ public class MainActivity extends Activity {
         hd.setPadding(dp(20), dp(12), dp(20), dp(8));
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic_launcher);
-        hd.addView(logo, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        hd.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout tt = new LinearLayout(this);
         tt.setOrientation(LinearLayout.VERTICAL);
         tt.setPadding(dp(12), 0, 0, 0);
-        tt.addView(text("RAM Watch", 26, Color.WHITE, true));
-        tt.addView(text(Build.MANUFACTURER + " " + Build.MODEL, 13, DIM, false));
+        tt.addView(text("RAM Watch", 24, t.on, true));
+        tt.addView(text(Build.MANUFACTURER + " " + Build.MODEL, 13, t.dim, false));
         hd.addView(tt);
         col.addView(hd);
 
@@ -101,19 +119,30 @@ public class MainActivity extends Activity {
             pages[i] = l;
         }
 
+        // Bottom navigation: icon in a pill above a label (Material 3 style)
         LinearLayout bar = new LinearLayout(this);
-        bar.setBackground(glass(30, 0x2EFFFFFF));
-        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(66));
-        blp.setMargins(dp(16), dp(4), dp(16), dp(12));
+        bar.setBackground(round(28, t.surface));
+        bar.setPadding(dp(4), dp(8), dp(4), dp(8));
+        bar.setElevation(t.glass ? 0 : dp(2));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.setMargins(dp(12), dp(4), dp(12), dp(10));
         col.addView(bar, blp);
         for (int i = 0; i < 5; i++) {
-            TextView t = text(TAB_ICON[i] + "\n" + TAB_NAME[i], 11, DIM, false);
-            t.setGravity(Gravity.CENTER);
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER_HORIZONTAL);
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(TAB_ICON[i]);
+            iv.setPadding(dp(16), dp(4), dp(16), dp(4));
+            tab.addView(iv, new LinearLayout.LayoutParams(dp(56), dp(32)));
+            TextView l = text(TAB_NAME[i], 11, t.dim, false);
+            l.setPadding(0, dp(4), 0, 0);
+            tab.addView(l);
             final int k = i;
-            t.setOnClickListener(v -> select(k));
-            bar.addView(t, new LinearLayout.LayoutParams(0, -1, 1f));
-            tabs[i] = t;
+            tab.setOnClickListener(v -> select(k));
+            bar.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+            tabs[i] = l;
+            tabIcons[i] = iv;
         }
 
         root.setOnApplyWindowInsetsListener((v, ins) -> {
@@ -141,24 +170,51 @@ public class MainActivity extends Activity {
 
     private void buildHome() {
         page = pages[0];
-        toggle = text("", 16, Color.WHITE, true);
-        toggle.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
-        lp.topMargin = dp(8);
-        page.addView(toggle, lp);
-        toggle.setOnClickListener(v -> {
-            boolean on = !RamService.running;
+        // Hero: RAM ring, free memory and a 60-second graph
+        LinearLayout hero = new LinearLayout(this);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
+        hero.setBackground(round(28, t.surface));
+        ramRing = new Ring(this, t.track, t.on, t.dim);
+        hero.addView(ramRing, new LinearLayout.LayoutParams(dp(128), dp(128)));
+        LinearLayout hc = new LinearLayout(this);
+        hc.setOrientation(LinearLayout.VERTICAL);
+        hc.setPadding(dp(16), 0, 0, 0);
+        hc.addView(label("Memory"));
+        ramBig = text("…", 24, t.on, true);
+        ramBig.setSingleLine(true);
+        hc.addView(ramBig);
+        ramSub = text("", 13, t.dim, false);
+        hc.addView(ramSub);
+        ramSpark = new Spark(this, t.accent, 100);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(44));
+        sp.topMargin = dp(10);
+        hc.addView(ramSpark, sp);
+        hero.addView(hc, new LinearLayout.LayoutParams(0, -2, 1f));
+        add(hero, 8);
+
+        // Pin switch
+        LinearLayout pin = new LinearLayout(this);
+        pin.setOrientation(LinearLayout.VERTICAL);
+        pin.setPadding(dp(18), dp(8), dp(18), dp(12));
+        pin.setBackground(round(24, t.surface));
+        pinSwitch = styledSwitch("Pin to status bar");
+        pinSwitch.setChecked(RamService.running);
+        pinSwitch.setOnCheckedChangeListener((x, on) -> {
+            if (on == RamService.running) return;
             p.edit().putBoolean("on", on).apply();
             if (on) RamService.start(this); else stopService(new Intent(this, RamService.class));
             h.postDelayed(this::refresh, 300);
         });
+        pin.addView(pinSwitch);
+        pin.addView(text("Live stats in your notification and status bar, alerts and widget updates.", 12, t.dim, false));
+        add(pin, 12);
 
         LinearLayout r = hrow();
-        tRam = tile(r, "Memory", BLUE, true);
-        tCpu = tile(r, "CPU", ORANGE, false);
+        tCpu = tile(r, "CPU", true, 100);
+        tBat = tile(r, "Battery", false, -1);
         r = hrow();
-        tBat = tile(r, "Battery", GREEN, true);
-        tNet = tile(r, "Network", PURPLE, false);
+        tNet = tile(r, "Network", true, 0);
 
         if (BuildConfig.SUGGESTIONS) buildSuggestion();
 
@@ -170,6 +226,20 @@ public class MainActivity extends Activity {
 
     private void buildHardware() {
         page = pages[1];
+        LinearLayout btns = new LinearLayout(this);
+        btns.addView(button("Copy report", v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("RAM Watch report", report()));
+            Toast.makeText(this, "Device report copied", Toast.LENGTH_SHORT).show();
+        }), new LinearLayout.LayoutParams(0, dp(44), 1f));
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        sl.leftMargin = dp(12);
+        btns.addView(button("Share", v -> {
+            Intent s = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report());
+            startActivity(Intent.createChooser(s, "Share device report"));
+        }), sl);
+        add(btns, 8);
+
         LinearLayout c = card("Device");
         row(c, "Model", Build.MANUFACTURER + " " + Build.MODEL);
         row(c, "Codename", Build.DEVICE);
@@ -187,7 +257,12 @@ public class MainActivity extends Activity {
         vCpuTemp = row(c, "Temperature");
         int n = Stats.cores();
         vCore = new TextView[n];
-        for (int i = 0; i < n; i++) vCore[i] = row(c, "Core " + i);
+        barCore = new ProgressBar[n];
+        coreMax = new long[n];
+        for (int i = 0; i < n; i++) {
+            coreMax[i] = Stats.maxFreq(i);
+            coreRow(c, i);
+        }
 
         c = card("GPU");
         String[] g = Stats.gpu();
@@ -212,10 +287,31 @@ public class MainActivity extends Activity {
 
     private void buildBattery() {
         page = pages[2];
-        LinearLayout r = hrow();
-        tBatLvl = tile(r, "Level", GREEN, true);
-        tBatTemp = tile(r, "Temperature", ORANGE, false);
-        LinearLayout c = card("Details");
+        LinearLayout hero = new LinearLayout(this);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
+        hero.setBackground(round(28, t.surface));
+        batRing = new Ring(this, t.track, t.on, t.dim);
+        hero.addView(batRing, new LinearLayout.LayoutParams(dp(128), dp(128)));
+        LinearLayout hc = new LinearLayout(this);
+        hc.setOrientation(LinearLayout.VERTICAL);
+        hc.setPadding(dp(16), 0, 0, 0);
+        hc.addView(label("Temperature"));
+        batTempVal = text("…", 24, t.on, true);
+        hc.addView(batTempVal);
+        batTempSub = text("", 13, t.dim, false);
+        hc.addView(batTempSub);
+        batTempSpark = new Spark(this, t.accent, 60);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(44));
+        sp.topMargin = dp(10);
+        hc.addView(batTempSpark, sp);
+        hero.addView(hc, new LinearLayout.LayoutParams(0, -2, 1f));
+        add(hero, 8);
+
+        LinearLayout c = card("Usage");
+        vDrain = row(c, "Drain rate");
+        vLeft = row(c, "Time left (estimate)");
+        c = card("Details");
         vBatStat = row(c, "Status");
         vBatHealth = row(c, "Health");
         vBatV = row(c, "Voltage");
@@ -226,9 +322,14 @@ public class MainActivity extends Activity {
     private void buildNetwork() {
         page = pages[3];
         LinearLayout r = hrow();
-        tDown = tile(r, "Download", TEAL, true);
-        tUp = tile(r, "Upload", PINK, false);
-        LinearLayout c = card("Connection");
+        tDown = tile(r, "Download", true, 0);
+        tUp = tile(r, "Upload", false, 0);
+        LinearLayout c = card("Today");
+        vDayWifi = row(c, "Wi-Fi and other");
+        vDayMob = row(c, "Mobile data");
+        vDayTot = row(c, "Total");
+        note(c, "Counted while RAM Watch is pinned or open.");
+        c = card("Connection");
         vNetType = row(c, "Type");
         vBwD = row(c, "Est. downlink");
         vBwU = row(c, "Est. uplink");
@@ -245,44 +346,69 @@ public class MainActivity extends Activity {
 
     private void buildSettings() {
         page = pages[4];
-        LinearLayout c = card("Status bar icon");
-        c.addView(text("Shows a live value next to the clock, as a small icon.", 12, DIM, false));
-        radios(c, "sb", Stats.SB, 0, null);
-        c.addView(text("OnePlus, Oppo, Realme and Xiaomi show the app logo instead. Turn this on to draw the value as text in the status bar:", 12, DIM, false));
+        LinearLayout c = card("Appearance");
+        radios(c, "theme", Theme.NAMES, Theme.SYSTEM, null, this::recreate);
+        note(c, "On Android 12 and newer, the colours follow your wallpaper.");
+
+        c = card("Status bar icon");
+        note(c, "Shows a live value next to the clock, as a small icon.");
+        radios(c, "sb", Stats.SB, 0, null, null);
+        note(c, "OnePlus, Oppo, Realme and Xiaomi show the app logo instead. Turn this on to draw the value as text in the status bar:");
         sbtSwitch = overlaySwitch("Show as text in status bar", "sbt");
         c.addView(sbtSwitch);
-        c.addView(text("Text position", 13, DIM, true));
-        radios(c, "sbt_pos", new String[]{"Left", "Centre", "Right"}, 1, null);
-        slider(c, "sbt_off", 12, 45, "Shift right (move it clear of the camera and icons)");
+        sub(c, "Text position");
+        radios(c, "sbt_pos", new String[]{"Left", "Centre", "Right"}, 1, null, null);
+        slider(c, "sbt_off", 12, 0, 45, "Shift right (move it clear of the camera and icons)", "%");
 
         c = card("Floating overlay (over games & apps)");
         ovSwitch = overlaySwitch("Show overlay", "ov");
         c.addView(ovSwitch);
-        c.addView(text("Position", 13, DIM, true));
-        radios(c, "ov_pos", Stats.OV_POS, 2, null);
-        slider(c, "ov_x", 0, 45, "Move sideways (away from the edge; right of centre)");
-        slider(c, "ov_y", 0, 80, "Move down");
-        c.addView(text("Show", 13, DIM, true));
+        Switch drag = prefSwitch("Drag to move", "ov_drag", false);
+        c.addView(drag);
+        note(c, "While this is on you can drag the overlay with a finger. Turn it off afterwards so touches pass through to your game.");
+        sub(c, "Position");
+        radios(c, "ov_pos", Stats.OV_POS, 2, null, null);
+        slider(c, "ov_x", 0, 0, 90, "Move sideways (away from the edge; right of centre)", "%");
+        slider(c, "ov_y", 0, 0, 90, "Move down", "%");
+        sub(c, "Size");
+        radios(c, "ov_size", new String[]{"Small", "Normal", "Large"}, 1, null, null);
+        slider(c, "ov_alpha", 80, 30, Build.VERSION.SDK_INT >= 31 ? 80 : 100, "Opacity", "%");
+        sub(c, "Show");
         checks(c, Stats.OV);
-        c.addView(text("FPS shows how fast the screen is refreshing. Android only lets privileged (root/Shizuku) apps read a game's exact frame rate.", 12, DIM, false));
+        note(c, "FPS shows how fast the screen is refreshing. Android only lets privileged (root/Shizuku) apps read a game's exact frame rate.");
 
         c = card("Notification shows");
         checks(c, Stats.OPTS);
-        c.addView(text("The first ticked item becomes the notification title.", 12, DIM, false));
+        note(c, "The first ticked item becomes the notification title.");
+
+        c = card("Battery alerts");
+        c.addView(prefSwitch("Tell me when charged to my limit", "al_chg", false));
+        slider(c, "al_lim", 80, 50, 100, "Charge limit", "%");
+        c.addView(prefSwitch("Warn me when the battery gets hot", "al_hot", false));
+        radios(c, "al_temp", new String[]{"40 °C", "42 °C", "45 °C"}, 42, new int[]{40, 42, 45}, null);
+        note(c, "Alerts work while RAM Watch is pinned.");
 
         c = card("Update interval");
-        radios(c, "iv", new String[]{"1 second", "2 seconds (recommended)", "5 seconds (battery saver)"}, 2, new int[]{1, 2, 5});
+        radios(c, "iv", new String[]{"1 second", "2 seconds (recommended)", "5 seconds (battery saver)"}, 2, new int[]{1, 2, 5}, null);
+
+        c = card("Widget & Quick Settings");
+        note(c, "Add the RAM Watch widget from your home screen's widget list. Two Quick Settings tiles are available when you edit your quick settings: RAM Watch (pin) and Game overlay.");
+        if (Build.VERSION.SDK_INT >= 33) {
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, dp(44));
+            bl.topMargin = dp(10);
+            c.addView(button("Add Quick Settings tile", v -> addTile()), bl);
+        }
 
         if (BuildConfig.SUGGESTIONS) {
             c = card("Suggestions");
             CheckBox sg = new CheckBox(this);
             sg.setText("Show helpful product suggestions when a problem is detected");
-            sg.setTextColor(Color.WHITE);
-            sg.setButtonTintList(ColorStateList.valueOf(BLUE));
+            sg.setTextColor(t.on);
+            sg.setButtonTintList(checkTint());
             sg.setChecked(p.getBoolean("sugg", true));
             sg.setOnCheckedChangeListener((x, on) -> p.edit().putBoolean("sugg", on).apply());
             c.addView(sg);
-            c.addView(text("At most one card, only on the Home tab. Links may earn us a small commission at no cost to you. Nothing is tracked.", 12, DIM, false));
+            note(c, "At most one card, only on the Home tab. Links may earn us a small commission at no cost to you. Nothing is tracked.");
         }
 
         c = card("About");
@@ -292,14 +418,21 @@ public class MainActivity extends Activity {
         link(c, "Report a bug or request a feature", Config.ISSUES);
         link(c, "Need a custom app or overlay? Get in touch", Config.CUSTOM_APP);
         if (!Config.SUPPORT_URL.isEmpty()) link(c, "Support the developer", Config.SUPPORT_URL);
-        c.addView(text("Free forever. No ads, no subscriptions, no tracking.", 12, DIM, false));
+        note(c, "Free forever. No ads, no subscriptions, no tracking.");
+    }
+
+    // Android 13+: ask the system to add the pin tile to Quick Settings
+    private void addTile() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        StatusBarManager sbm = getSystemService(StatusBarManager.class);
+        sbm.requestAddTileService(new ComponentName(this, PinTile.class), "RAM Watch",
+                Icon.createWithResource(this, R.drawable.ic_ram), getMainExecutor(), res -> { });
     }
 
     // ---------- Live refresh ----------
 
     private void refresh() {
-        toggle.setText(RamService.running ? "●  Pinned to status bar — tap to unpin" : "○  Pin to status bar");
-        toggle.setBackground(glass(26, RamService.running ? 0x4030D158 : 0x330A84FF));
+        pinSwitch.setChecked(RamService.running);
         switch (current) {
             case 0: refreshHome(); break;
             case 1: refreshHardware(); break;
@@ -310,18 +443,23 @@ public class MainActivity extends Activity {
 
     private void refreshHome() {
         am.getMemoryInfo(mi);
-        int usedPct = (int) ((mi.totalMem - mi.availMem) * 100 / mi.totalMem);
-        set(tRam, Stats.gb(mi.availMem), "free of " + Stats.gb(mi.totalMem), usedPct);
+        int used = (int) ((mi.totalMem - mi.availMem) * 100 / mi.totalMem);
+        int rc = t.level(used, 70, 90);
+        ramRing.set(used, used + "%", "used", rc);
+        ramBig.setText(Stats.gb(mi.availMem) + " free");
+        ramSub.setText("of " + Stats.gb(mi.totalMem) + (mi.lowMemory ? " · memory is low" : ""));
+        ramSpark.setColor(rc);
+        ramSpark.add(used);
         int l = Stats.cpuLoad();
         long f = Stats.avgFreqMHz();
-        set(tCpu, l < 0 ? "n/a" : l + "%", f > 0 ? f + " MHz avg" : Stats.cores() + " cores", Math.max(l, 0));
+        set(tCpu, l < 0 ? "n/a" : l + "%", f > 0 ? f + " MHz avg" : Stats.cores() + " cores", Math.max(l, 0), t.level(l, 70, 90));
         Intent bi = Stats.battery(this);
         if (bi != null) {
             int pct = Stats.batPct(bi);
-            set(tBat, pct + "%", Stats.status(bi) + " · " + Stats.fmt1(Stats.batTemp(bi)) + "°C", pct);
+            set(tBat, pct + "%", Stats.status(bi) + " · " + Stats.fmt1(Stats.batTemp(bi)) + "°C", pct, batColor(pct));
         }
         net.sample();
-        set(tNet, Stats.shortSpeed(net.down) + "/s", "↑ " + Stats.speed(net.up), speedPct(net.down));
+        set(tNet, Stats.shortSpeed(net.down) + "/s", "↑ " + Stats.speed(net.up), net.down, t.accent);
         if (sugCard != null) updateSuggestion();
         long[] s = Stats.storage();
         vSto.setText(Stats.gb(s[1]) + " / " + Stats.gb(s[0]));
@@ -336,6 +474,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < vCore.length; i++) {
             long f = Stats.curFreq(i);
             vCore[i].setText(f > 0 ? (f / 1000) + " MHz" : "idle/offline");
+            barCore[i].setProgress(f > 0 && coreMax[i] > 0 ? (int) (f * 100 / coreMax[i]) : 0);
         }
     }
 
@@ -343,9 +482,25 @@ public class MainActivity extends Activity {
         Intent bi = Stats.battery(this);
         if (bi == null) return;
         int pct = Stats.batPct(bi);
-        float t = Stats.batTemp(bi);
-        set(tBatLvl, pct + "%", Stats.charging(bi) ? "Charging ⚡" : "On battery", pct);
-        set(tBatTemp, Stats.fmt1(t) + "°", t >= 40 ? "Hot" : t >= 35 ? "Warm" : "Normal", (int) Math.min(100, t * 2));
+        float tp = Stats.batTemp(bi);
+        boolean chg = Stats.charging(bi);
+        batRing.set(pct, pct + "%", chg ? "charging" : "on battery", batColor(pct));
+        batTempVal.setText(Stats.fmt1(tp) + " °C");
+        batTempSub.setText(tp >= 40 ? "Hot" : tp >= 35 ? "Warm" : "Normal");
+        batTempSpark.setColor(t.level(tp, 35, 42));
+        batTempSpark.add(tp);
+
+        float rate = p.getFloat("dr", 0);
+        boolean recent = System.currentTimeMillis() - p.getLong("dr_at", 0) < 6 * 3_600_000L;
+        if (chg) { vDrain.setText("Charging"); vLeft.setText("—"); }
+        else if (!RamService.running) { vDrain.setText("Pin RAM Watch to measure"); vLeft.setText("—"); }
+        else if (rate <= 0 || !recent) { vDrain.setText("Measuring…"); vLeft.setText("—"); }
+        else {
+            vDrain.setText(String.format(Locale.US, "%.1f%% per hour", rate));
+            int mins = (int) (pct / rate * 60);
+            vLeft.setText("about " + (mins / 60) + " h " + (mins % 60) + " min");
+        }
+
         vBatStat.setText(Stats.status(bi));
         vBatHealth.setText(Stats.health(bi));
         vBatV.setText(bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) + " mV");
@@ -358,8 +513,12 @@ public class MainActivity extends Activity {
 
     private void refreshNetwork() {
         net.sample();
-        set(tDown, Stats.shortSpeed(net.down) + "/s", Stats.speed(net.down), speedPct(net.down));
-        set(tUp, Stats.shortSpeed(net.up) + "/s", Stats.speed(net.up), speedPct(net.up));
+        set(tDown, Stats.shortSpeed(net.down) + "/s", Stats.speed(net.down), net.down, t.accent);
+        set(tUp, Stats.shortSpeed(net.up) + "/s", Stats.speed(net.up), net.up, t.accent);
+        long[] d = Stats.today(p);
+        vDayWifi.setText(d == null ? "n/a" : Stats.gb(d[0]));
+        vDayMob.setText(d == null ? "n/a" : Stats.gb(d[1]));
+        vDayTot.setText(d == null ? "n/a" : Stats.gb(d[0] + d[1]));
         NetworkCapabilities nc = Stats.caps(this);
         vNetType.setText(Stats.netType(nc));
         vBwD.setText(nc == null ? "n/a" : kbps(nc.getLinkDownstreamBandwidthKbps()));
@@ -383,23 +542,29 @@ public class MainActivity extends Activity {
         vOp.setText(op == null || op.isEmpty() ? "n/a" : op);
     }
 
+    private int batColor(int pct) { return pct <= 15 ? t.bad : pct <= 30 ? t.warn : t.good; }
+
     // ---------- UI helpers ----------
 
     private void select(int i) {
         current = i;
         for (int j = 0; j < 5; j++) {
-            scrolls[j].setVisibility(j == i ? View.VISIBLE : View.GONE);
-            tabs[j].setTextColor(j == i ? Color.WHITE : DIM);
-            tabs[j].setBackground(j == i ? glass(24, 0x33FFFFFF) : null);
+            boolean on = j == i;
+            scrolls[j].setVisibility(on ? View.VISIBLE : View.GONE);
+            tabs[j].setTextColor(on ? t.on : t.dim);
+            tabs[j].setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tabIcons[j].setImageTintList(ColorStateList.valueOf(on ? t.on : t.dim));
+            tabIcons[j].setBackground(on ? round(16, t.container) : null);
         }
         p.edit().putInt("tab", i).apply();
         refresh();
     }
 
-    private GradientDrawable glass(int radius, int fill) {
+    // Rounded surface. The glass theme adds the thin light outline of the original look.
+    private GradientDrawable round(int radius, int fill) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
-        g.setStroke(dp(1), 0x33FFFFFF);
+        if (t.glass) g.setStroke(dp(1), t.outline);
         g.setCornerRadius(dp(radius));
         return g;
     }
@@ -417,12 +582,44 @@ public class MainActivity extends Activity {
     }
 
     private TextView text(String s, float size, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        return t;
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextSize(size);
+        tv.setTextColor(color);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private TextView label(String s) {
+        TextView l = text(s.toUpperCase(), 11, t.accent, true);
+        l.setLetterSpacing(0.1f);
+        return l;
+    }
+
+    private void note(LinearLayout c, String s) {
+        TextView n = text(s, 12, t.dim, false);
+        n.setPadding(0, dp(4), 0, dp(4));
+        c.addView(n);
+    }
+
+    private void sub(LinearLayout c, String s) {
+        TextView n = text(s, 13, t.on, true);
+        n.setPadding(0, dp(12), 0, dp(2));
+        c.addView(n);
+    }
+
+    private void add(View v, int top) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(top);
+        page.addView(v, lp);
+    }
+
+    private TextView button(String s, View.OnClickListener l) {
+        TextView b = text(s, 14, t.on, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(round(22, t.container));
+        b.setOnClickListener(l);
+        return b;
     }
 
     private LinearLayout hrow() {
@@ -433,74 +630,127 @@ public class MainActivity extends Activity {
         return r;
     }
 
-    private Tile tile(LinearLayout parent, String label, int color, boolean first) {
+    // Live tile. sparkMax > 0: fixed-scale graph; 0: auto-scale graph; < 0: level bar instead of a graph
+    private Tile tile(LinearLayout parent, String label, boolean first, float sparkMax) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(16), dp(14), dp(16), dp(16));
-        c.setBackground(glass(24, 0x1FFFFFFF));
-        TextView l = text(label.toUpperCase(), 11, color, true);
-        l.setLetterSpacing(0.1f);
-        c.addView(l);
-        Tile t = new Tile();
-        t.val = text("…", 26, Color.WHITE, true);
-        t.val.setSingleLine(true);
-        c.addView(t.val);
-        t.sub = text("", 12, DIM, false);
-        t.sub.setSingleLine(true);
-        c.addView(t.sub);
-        t.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        t.bar.setMax(100);
-        t.bar.setProgressTintList(ColorStateList.valueOf(color));
-        t.bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x40FFFFFF));
-        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(6));
-        bp.topMargin = dp(10);
-        c.addView(t.bar, bp);
+        c.setBackground(round(24, t.surface));
+        c.addView(label(label));
+        Tile tl = new Tile();
+        tl.val = text("…", 24, t.on, true);
+        tl.val.setSingleLine(true);
+        c.addView(tl.val);
+        tl.sub = text("", 12, t.dim, false);
+        tl.sub.setSingleLine(true);
+        c.addView(tl.sub);
+        if (sparkMax >= 0) {
+            tl.spark = new Spark(this, t.accent, sparkMax);
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(36));
+            sp.topMargin = dp(8);
+            c.addView(tl.spark, sp);
+        } else {
+            tl.bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            tl.bar.setMax(100);
+            tl.bar.setProgressBackgroundTintList(ColorStateList.valueOf(t.track));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(8));
+            bp.topMargin = dp(22);
+            bp.bottomMargin = dp(14);
+            c.addView(tl.bar, bp);
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
         if (!first) lp.leftMargin = dp(12);
         parent.addView(c, lp);
-        return t;
+        return tl;
     }
 
-    private void set(Tile t, String val, String sub, int pct) {
-        t.val.setText(val);
-        t.sub.setText(sub);
-        t.bar.setProgress(Math.max(0, Math.min(100, pct)));
+    private void set(Tile tl, String val, String sub, long value, int color) {
+        tl.val.setText(val);
+        tl.sub.setText(sub);
+        if (tl.spark != null) { tl.spark.setColor(color); tl.spark.add(value); }
+        if (tl.bar != null) {
+            tl.bar.setProgress((int) Math.max(0, Math.min(100, value)));
+            if (color != tl.color) tl.bar.setProgressTintList(ColorStateList.valueOf(color));
+        }
+        tl.color = color;
     }
 
-    // iOS-style grouped section: grey caps header above a glass card
+    // Grouped section: small caps header above a rounded card
     private LinearLayout card(String title) {
-        TextView hdr = text(title.toUpperCase(), 12, DIM, true);
+        TextView hdr = text(title.toUpperCase(), 12, t.dim, true);
         hdr.setLetterSpacing(0.08f);
         hdr.setPadding(dp(14), dp(20), 0, dp(6));
         page.addView(hdr);
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(16), dp(10), dp(16), dp(10));
-        c.setBackground(glass(22, 0x1FFFFFFF));
+        c.setPadding(dp(18), dp(10), dp(18), dp(10));
+        c.setBackground(round(24, t.surface));
         page.addView(c, new LinearLayout.LayoutParams(-1, -2));
+        if (page == pages[1]) report.add(title);
         return c;
     }
 
     private TextView row(LinearLayout c, String k) { return row(c, k, "…"); }
 
     private TextView row(LinearLayout c, String k, String v) {
-        if (c.getChildCount() > 0 && c.getChildAt(c.getChildCount() - 1) instanceof LinearLayout) {
-            View div = new View(this);
-            div.setBackgroundColor(0x1AFFFFFF);
-            c.addView(div, new LinearLayout.LayoutParams(-1, 1));
-        }
+        divider(c);
         LinearLayout r = new LinearLayout(this);
-        r.setPadding(0, dp(9), 0, dp(9));
-        TextView a = text(k, 15, DIM, false);
-        TextView b = text(v == null || v.trim().isEmpty() ? "n/a" : v, 15, Color.WHITE, false);
+        r.setPadding(0, dp(10), 0, dp(10));
+        TextView a = text(k, 15, t.dim, false);
+        TextView b = text(v == null || v.trim().isEmpty() ? "n/a" : v, 15, t.on, false);
         b.setGravity(Gravity.END);
         r.addView(a, new LinearLayout.LayoutParams(0, -2, 1f));
         r.addView(b, new LinearLayout.LayoutParams(0, -2, 1.5f));
         c.addView(r);
+        if (page == pages[1]) report.add(new Object[]{k, b});
         return b;
     }
 
-    private void radios(LinearLayout c, final String key, String[] labels, int def, int[] values) {
+    private void divider(LinearLayout c) {
+        if (c.getChildCount() > 0 && c.getChildAt(c.getChildCount() - 1) instanceof LinearLayout) {
+            View div = new View(this);
+            div.setBackgroundColor(t.outline);
+            c.addView(div, new LinearLayout.LayoutParams(-1, 1));
+        }
+    }
+
+    // Per-core clock: label, small load bar (current / max clock), value
+    private void coreRow(LinearLayout c, int i) {
+        divider(c);
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, dp(9), 0, dp(9));
+        r.addView(text("Core " + i, 15, t.dim, false), new LinearLayout.LayoutParams(dp(64), -2));
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setProgressTintList(ColorStateList.valueOf(t.accent));
+        pb.setProgressBackgroundTintList(ColorStateList.valueOf(t.track));
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(0, dp(6), 1f);
+        pl.rightMargin = dp(12);
+        r.addView(pb, pl);
+        TextView v = text("…", 15, t.on, false);
+        v.setGravity(Gravity.END);
+        r.addView(v, new LinearLayout.LayoutParams(dp(100), -2));
+        c.addView(r);
+        vCore[i] = v;
+        barCore[i] = pb;
+        report.add(new Object[]{"Core " + i, v});
+    }
+
+    private String report() {
+        StringBuilder s = new StringBuilder("RAM Watch device report\n");
+        for (Object o : report) {
+            if (o instanceof String) s.append("\n").append(((String) o).toUpperCase()).append('\n');
+            else { Object[] r = (Object[]) o; s.append(r[0]).append(": ").append(((TextView) r[1]).getText()).append('\n'); }
+        }
+        return s.toString();
+    }
+
+    private ColorStateList checkTint() {
+        return new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{t.accent, t.dim});
+    }
+
+    private void radios(LinearLayout c, final String key, String[] labels, int def, int[] values, final Runnable after) {
         RadioGroup g = new RadioGroup(this);
         int cur = p.getInt(key, def);
         c.addView(g);
@@ -508,38 +758,61 @@ public class MainActivity extends Activity {
             RadioButton b = new RadioButton(this);
             b.setId(View.generateViewId());
             b.setText(labels[i]);
-            b.setTextColor(Color.WHITE);
-            b.setButtonTintList(ColorStateList.valueOf(BLUE));
+            b.setTextColor(t.on);
+            b.setButtonTintList(checkTint());
             final int v = values == null ? i : values[i];
-            b.setOnClickListener(x -> p.edit().putInt(key, v).apply());
+            b.setOnClickListener(x -> {
+                boolean changed = p.getInt(key, def) != v;
+                p.edit().putInt(key, v).apply();
+                if (changed && after != null) after.run();
+            });
             g.addView(b);
             if (v == cur) g.check(b.getId());
         }
     }
 
+    private Switch styledSwitch(String label) {
+        Switch sw = new Switch(this);
+        sw.setText(label);
+        sw.setTextColor(t.on);
+        sw.setTextSize(16);
+        int[][] st = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(st, new int[]{t.onAccent, t.dim}));
+        sw.setTrackTintList(new ColorStateList(st, new int[]{t.accent, t.track}));
+        sw.setPadding(0, dp(8), 0, dp(8));
+        return sw;
+    }
+
+    private Switch prefSwitch(String label, final String key, boolean def) {
+        Switch sw = styledSwitch(label);
+        sw.setChecked(p.getBoolean(key, def));
+        sw.setOnCheckedChangeListener((x, on) -> p.edit().putBoolean(key, on).apply());
+        return sw;
+    }
+
     // ---------- Helpful suggestions (one card max, only when a real problem is seen) ----------
 
     private void buildSuggestion() {
-        TextView hdr = text("SUGGESTION", 12, DIM, true);
+        TextView hdr = text("SUGGESTION", 12, t.warn, true);
         hdr.setLetterSpacing(0.08f);
-        hdr.setPadding(dp(14), dp(20), 0, dp(6));
         sugCard = new LinearLayout(this);
         sugCard.setOrientation(LinearLayout.VERTICAL);
-        sugCard.setPadding(dp(16), dp(12), dp(16), dp(12));
-        sugCard.setBackground(glass(22, 0x26FF9F0A));
+        sugCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+        sugCard.setBackground(round(24, t.glass ? 0x26FF9F0A : Theme.mix(t.surface, t.warn, 0.14f)));
         sugCard.addView(hdr);
-        sugTitle = text("", 16, Color.WHITE, true);
-        sugText = text("", 13, DIM, false);
+        sugTitle = text("", 16, t.on, true);
+        sugText = text("", 13, t.dim, false);
         sugText.setPadding(0, dp(4), 0, dp(10));
         sugCard.addView(sugTitle);
         sugCard.addView(sugText);
         LinearLayout btns = new LinearLayout(this);
-        TextView view = text("View options", 14, Color.BLACK, true);
+        btns.setGravity(Gravity.CENTER_VERTICAL);
+        TextView view = text("View options", 14, t.dark ? Color.BLACK : Color.WHITE, true);
         view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(14), dp(8), dp(14), dp(8));
+        view.setPadding(dp(16), dp(9), dp(16), dp(9));
         GradientDrawable vb = new GradientDrawable();
-        vb.setColor(ORANGE);
-        vb.setCornerRadius(dp(16));
+        vb.setColor(t.warn);
+        vb.setCornerRadius(dp(20));
         view.setBackground(vb);
         view.setOnClickListener(v -> {
             try {
@@ -549,19 +822,19 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
         });
         btns.addView(view);
-        TextView no = text("Not useful", 14, DIM, false);
+        TextView no = text("Not useful", 14, t.dim, false);
         no.setPadding(dp(16), dp(8), dp(8), dp(8));
         no.setOnClickListener(v -> { p.edit().putLong("dis_" + sugId, System.currentTimeMillis()).apply(); updateSuggestion(); });
         btns.addView(no);
-        TextView off = text("Hide all", 14, DIM, false);
+        TextView off = text("Hide all", 14, t.dim, false);
         off.setPadding(dp(8), dp(8), dp(8), dp(8));
         off.setOnClickListener(v -> { p.edit().putBoolean("sugg", false).apply(); updateSuggestion(); });
         btns.addView(off);
         sugCard.addView(btns);
-        sugCard.addView(text("We may earn a commission from these links.", 11, DIM, false));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(12);
-        page.addView(sugCard, lp);
+        TextView disc = text("We may earn a commission from these links.", 11, t.dim, false);
+        disc.setPadding(0, dp(8), 0, 0);
+        sugCard.addView(disc);
+        add(sugCard, 12);
         sugCard.setVisibility(View.GONE);
     }
 
@@ -597,23 +870,17 @@ public class MainActivity extends Activity {
     }
 
     private void link(LinearLayout c, String label, final String url) {
-        TextView t = text(label + "  ›", 15, BLUE, false);
-        t.setPadding(0, dp(10), 0, dp(10));
-        t.setOnClickListener(v -> {
+        TextView tv = text(label + "  ›", 15, t.accent, false);
+        tv.setPadding(0, dp(10), 0, dp(10));
+        tv.setOnClickListener(v -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))); } catch (Exception ignored) { }
         });
-        c.addView(t);
+        c.addView(tv);
     }
 
     // Switch that needs "display over other apps"; opens the permission screen when missing
     private Switch overlaySwitch(String label, final String key) {
-        Switch sw = new Switch(this);
-        sw.setText(label);
-        sw.setTextColor(Color.WHITE);
-        sw.setTextSize(16);
-        sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{GREEN, 0x55FFFFFF}));
-        sw.setPadding(0, dp(8), 0, dp(8));
+        Switch sw = styledSwitch(label);
         sw.setChecked(p.getBoolean(key, false) && Overlay.allowed(this));
         sw.setOnCheckedChangeListener((x, on) -> {
             if (on && !Overlay.allowed(this)) {
@@ -629,20 +896,22 @@ public class MainActivity extends Activity {
         return sw;
     }
 
-    private void slider(LinearLayout c, final String key, int def, int max, final String label) {
-        final TextView l = text("", 13, DIM, true);
-        l.setPadding(0, dp(8), 0, 0);
+    // Slider for a whole-number setting from min to max
+    private void slider(LinearLayout c, final String key, int def, final int min, int max, final String label, final String unit) {
+        final TextView l = text("", 13, t.dim, true);
+        l.setPadding(0, dp(10), 0, 0);
         c.addView(l);
         SeekBar sb = new SeekBar(this);
-        sb.setMax(max);
-        sb.setProgress(p.getInt(key, def));
-        sb.setProgressTintList(ColorStateList.valueOf(BLUE));
-        sb.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        l.setText(label + ": " + sb.getProgress() + "%");
+        sb.setMax(max - min);
+        sb.setProgress(Math.max(0, Math.min(max, p.getInt(key, def)) - min));
+        sb.setProgressTintList(ColorStateList.valueOf(t.accent));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(t.track));
+        sb.setThumbTintList(ColorStateList.valueOf(t.accent));
+        l.setText(label + ": " + (sb.getProgress() + min) + unit);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int v, boolean u) {
-                l.setText(label + ": " + v + "%");
-                p.edit().putInt(key, v).apply();
+                l.setText(label + ": " + (v + min) + unit);
+                p.edit().putInt(key, v + min).apply();
             }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
@@ -655,15 +924,13 @@ public class MainActivity extends Activity {
             final String key = opts[i][0];
             CheckBox cb = new CheckBox(this);
             cb.setText(opts[i][1]);
-            cb.setTextColor(Color.WHITE);
-            cb.setButtonTintList(ColorStateList.valueOf(BLUE));
+            cb.setTextColor(t.on);
+            cb.setButtonTintList(checkTint());
             cb.setChecked(Stats.on(p, opts, i));
             cb.setOnCheckedChangeListener((x, on) -> p.edit().putBoolean(key, on).apply());
             c.addView(cb);
         }
     }
-
-    private static int speedPct(long bps) { return (int) Math.min(100, Math.log10(bps + 1) / 7 * 100); }
 
     private static String kbps(int k) { return k <= 0 ? "n/a" : k >= 1000 ? (k / 1000) + " Mbps" : k + " kbps"; }
 

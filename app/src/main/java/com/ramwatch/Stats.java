@@ -274,4 +274,37 @@ final class Stats {
         for (int i = 0; i < 4; i++) s.append(i < level ? "▮" : "▯");
         return s.toString();
     }
+
+    static long maxFreq(int c) { return readLong(cpu(c, "cpuinfo_max_freq")); }
+
+    // ---- Today's data use. Android's counters restart at every reboot, so we keep a running total per day. ----
+    private static int ddDay = -1;
+    private static long ddLastAll = -1, ddLastMob = -1, ddAll, ddMob, ddSaved;
+
+    // Returns {Wi-Fi and other, mobile} bytes used today, counted while RAM Watch is pinned or open
+    static long[] today(SharedPreferences p) {
+        long rx = android.net.TrafficStats.getTotalRxBytes(), tx = android.net.TrafficStats.getTotalTxBytes();
+        if (rx < 0 || tx < 0) return null;
+        long mrx = android.net.TrafficStats.getMobileRxBytes(), mtx = android.net.TrafficStats.getMobileTxBytes();
+        long all = rx + tx, mob = mrx < 0 || mtx < 0 ? 0 : mrx + mtx;
+        long now = System.currentTimeMillis();
+        int day = (int) ((now + java.util.TimeZone.getDefault().getOffset(now)) / 86_400_000L);
+        if (ddDay == -1) {
+            ddDay = p.getInt("dd_day", -1);
+            ddLastAll = p.getLong("dd_la", -1); ddLastMob = p.getLong("dd_lm", -1);
+            ddAll = p.getLong("dd_aa", 0); ddMob = p.getLong("dd_am", 0);
+        }
+        if (day != ddDay) { ddDay = day; ddAll = 0; ddMob = 0; }
+        else {
+            if (ddLastAll >= 0) ddAll += all >= ddLastAll ? all - ddLastAll : all; // smaller = phone rebooted
+            if (ddLastMob >= 0) ddMob += mob >= ddLastMob ? mob - ddLastMob : mob;
+        }
+        ddLastAll = all; ddLastMob = mob;
+        if (now - ddSaved > 60_000L) { // save at most once a minute
+            ddSaved = now;
+            p.edit().putInt("dd_day", ddDay).putLong("dd_la", all).putLong("dd_lm", mob)
+                    .putLong("dd_aa", ddAll).putLong("dd_am", ddMob).apply();
+        }
+        return new long[]{Math.max(0, ddAll - ddMob), ddMob};
+    }
 }
