@@ -14,7 +14,6 @@ import android.view.*;
 import android.widget.*;
 import java.net.URLEncoder;
 import java.util.ArrayList;
-import java.util.Locale;
 
 public class MainActivity extends Activity {
     static final int[] TAB_ICON = {R.drawable.ic_tab_home, R.drawable.ic_tab_hw, R.drawable.ic_tab_bat,
@@ -36,10 +35,13 @@ public class MainActivity extends Activity {
     private final ImageView[] tabIcons = new ImageView[5];
     private LinearLayout page;
     private int current = 0;
+    private long pinHold; // after a tap on the pin switch, give the service a moment to start or stop
 
     private TextView vUp, vSto, vCpuTemp, vGpuLoad, vBatStat, vBatHealth, vBatV, vBatCur, vBatTech,
             vNetType, vOp, vBwD, vBwU, vRx, vTx, vWifiSig, vWifiLink, vWifiFreq, vCellSig,
-            ramBig, ramSub, batTempVal, batTempSub, vDrain, vLeft, vDayWifi, vDayMob, vDayTot;
+            ramBig, ramSub, batTempVal, batTempSub, vDrain, vLeft, vAvg, vCap, vDayWifi, vDayMob, vDayTot;
+    private final Drain.Smooth curSmooth = new Drain.Smooth(0.15f);
+    private int lastPlugState = -1;
     private TextView[] vCore;
     private ProgressBar[] barCore;
     private long[] coreMax;
@@ -100,8 +102,8 @@ public class MainActivity extends Activity {
         tt.setOrientation(LinearLayout.VERTICAL);
         tt.setPadding(dp(12), 0, 0, 0);
         tt.addView(text("RAM Watch", 24, t.on, true));
-        tt.addView(text(Build.MANUFACTURER + " " + Build.MODEL, 13, t.dim, false));
-        hd.addView(tt);
+        tt.addView(single(text(Build.MANUFACTURER + " " + Build.MODEL, 13, t.dim, false)));
+        hd.addView(tt, new LinearLayout.LayoutParams(0, -2, 1f));
         col.addView(hd);
 
         FrameLayout pager = new FrameLayout(this);
@@ -135,9 +137,10 @@ public class MainActivity extends Activity {
             iv.setImageResource(TAB_ICON[i]);
             iv.setPadding(dp(16), dp(4), dp(16), dp(4));
             tab.addView(iv, new LinearLayout.LayoutParams(dp(56), dp(32)));
-            TextView l = text(TAB_NAME[i], 11, t.dim, false);
-            l.setPadding(0, dp(4), 0, 0);
-            tab.addView(l);
+            TextView l = single(text(TAB_NAME[i], 11, t.dim, false));
+            l.setGravity(Gravity.CENTER);
+            l.setPadding(dp(2), dp(4), dp(2), 0);
+            tab.addView(l, new LinearLayout.LayoutParams(-1, -2));
             final int k = i;
             tab.setOnClickListener(v -> select(k));
             bar.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -146,7 +149,8 @@ public class MainActivity extends Activity {
         }
 
         root.setOnApplyWindowInsetsListener((v, ins) -> {
-            col.setPadding(0, ins.getSystemWindowInsetTop(), 0, ins.getSystemWindowInsetBottom());
+            col.setPadding(ins.getSystemWindowInsetLeft(), ins.getSystemWindowInsetTop(),
+                    ins.getSystemWindowInsetRight(), ins.getSystemWindowInsetBottom());
             return ins;
         });
 
@@ -181,8 +185,7 @@ public class MainActivity extends Activity {
         hc.setOrientation(LinearLayout.VERTICAL);
         hc.setPadding(dp(16), 0, 0, 0);
         hc.addView(label("Memory"));
-        ramBig = text("…", 24, t.on, true);
-        ramBig.setSingleLine(true);
+        ramBig = single(text("…", 24, t.on, true));
         hc.addView(ramBig);
         ramSub = text("", 13, t.dim, false);
         hc.addView(ramSub);
@@ -202,6 +205,7 @@ public class MainActivity extends Activity {
         pinSwitch.setChecked(RamService.running);
         pinSwitch.setOnCheckedChangeListener((x, on) -> {
             if (on == RamService.running) return;
+            pinHold = SystemClock.uptimeMillis() + 2000;
             p.edit().putBoolean("on", on).apply();
             if (on) RamService.start(this); else stopService(new Intent(this, RamService.class));
             h.postDelayed(this::refresh, 300);
@@ -310,13 +314,16 @@ public class MainActivity extends Activity {
 
         LinearLayout c = card("Usage");
         vDrain = row(c, "Drain rate");
-        vLeft = row(c, "Time left (estimate)");
+        vLeft = row(c, "Time left");
+        vAvg = row(c, "Measured average");
+        note(c, "Drain rate is live, from the current the battery reports. The measured average needs RAM Watch pinned and a 2% drop.");
         c = card("Details");
         vBatStat = row(c, "Status");
         vBatHealth = row(c, "Health");
         vBatV = row(c, "Voltage");
         vBatCur = row(c, "Current");
         vBatTech = row(c, "Technology");
+        vCap = row(c, "Capacity");
     }
 
     private void buildNetwork() {
@@ -432,7 +439,7 @@ public class MainActivity extends Activity {
     // ---------- Live refresh ----------
 
     private void refresh() {
-        pinSwitch.setChecked(RamService.running);
+        if (SystemClock.uptimeMillis() > pinHold) pinSwitch.setChecked(RamService.running);
         switch (current) {
             case 0: refreshHome(); break;
             case 1: refreshHardware(); break;
@@ -484,31 +491,55 @@ public class MainActivity extends Activity {
         int pct = Stats.batPct(bi);
         float tp = Stats.batTemp(bi);
         boolean chg = Stats.charging(bi);
-        batRing.set(pct, pct + "%", chg ? "charging" : "on battery", batColor(pct));
+        int st = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        batRing.set(pct, pct + "%", st == BatteryManager.BATTERY_STATUS_FULL ? "full" : chg ? "charging"
+                : Stats.plugged(bi) ? "plugged in" : "on battery", batColor(pct));
         batTempVal.setText(Stats.fmt1(tp) + " °C");
         batTempSub.setText(tp >= 40 ? "Hot" : tp >= 35 ? "Warm" : "Normal");
-        batTempSpark.setColor(t.level(tp, 35, 42));
+        batTempSpark.setColor(t.level(tp, 35, 40));
         batTempSpark.add(tp);
 
-        float rate = p.getFloat("dr", 0);
+        boolean plugged = Stats.plugged(bi) || chg;
+        int ma = Drain.currentMa(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        int left = Drain.counterMah(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER));
+        int full = Drain.fullMah(left, pct);
+        if (full == 0) { full = Stats.designMah(this); if (full > 0 && pct >= 0) left = full * pct / 100; }
+        int plugState = plugged ? 1 : 0;
+        if (plugState != lastPlugState) { curSmooth.reset(); lastPlugState = plugState; }
+        int sma = ma > 0 ? Math.round(curSmooth.add(ma)) : 0;
+        float live = Drain.pctPerHour(sma, full);
+
+        float avg = p.getFloat("dr", 0);
         boolean recent = System.currentTimeMillis() - p.getLong("dr_at", 0) < 6 * 3_600_000L;
-        if (chg) { vDrain.setText("Charging"); vLeft.setText("—"); }
-        else if (!RamService.running) { vDrain.setText("Pin RAM Watch to measure"); vLeft.setText("—"); }
-        else if (rate <= 0 || !recent) { vDrain.setText("Measuring…"); vLeft.setText("—"); }
-        else {
-            vDrain.setText(String.format(Locale.US, "%.1f%% per hour", rate));
-            int mins = (int) (pct / rate * 60);
-            vLeft.setText("about " + (mins / 60) + " h " + (mins % 60) + " min");
+        if (plugged) vAvg.setText("Paused while plugged in");
+        else if (avg > 0 && recent) vAvg.setText(Drain.rate(avg));
+        else if (RamService.running) vAvg.setText("Measuring…");
+        else vAvg.setText("Pin RAM Watch to measure");
+
+        if (chg) {
+            vDrain.setText(sma > 0 ? "Charging at " + sma + " mA" : "Charging");
+            long ms = Build.VERSION.SDK_INT >= 28 ? bm.computeChargeTimeRemaining() : -1;
+            float h = ms > 0 ? ms / 3_600_000f : sma > 0 && full > 0 ? (full - left) / (float) sma : -1;
+            vLeft.setText(pct >= 100 ? "Full" : h > 0 ? "Full in " + Drain.duration(h) : "—");
+        } else if (plugged) {
+            vDrain.setText("Plugged in, not charging");
+            vLeft.setText("—");
+        } else {
+            float r = live > 0 ? live : avg > 0 && recent ? avg : 0;
+            if (live > 0) vDrain.setText(Drain.rate(live) + " · " + sma + " mA");
+            else if (sma > 0) vDrain.setText(sma + " mA");
+            else vDrain.setText(r > 0 ? Drain.rate(r) : RamService.running ? "Measuring…" : "Pin RAM Watch to measure");
+            vLeft.setText(r > 0 ? Drain.duration(Drain.hoursLeft(pct, r)) : "—");
         }
 
         vBatStat.setText(Stats.status(bi));
         vBatHealth.setText(Stats.health(bi));
-        vBatV.setText(bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) + " mV");
+        int mv = Drain.millivolts(bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0));
+        vBatV.setText(mv > 0 ? mv + " mV" : "n/a");
         String tech = bi.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
-        vBatTech.setText(tech == null ? "n/a" : tech);
-        int cur = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
-        vBatCur.setText(cur == Integer.MIN_VALUE || cur == 0 ? "n/a"
-                : (Math.abs(cur) > 10000 ? cur / 1000 : cur) + " mA");
+        vBatTech.setText(tech == null || tech.isEmpty() ? "n/a" : tech);
+        vBatCur.setText(ma == 0 ? "n/a" : ma + " mA" + (chg ? " (charging)" : plugged ? "" : " (discharging)"));
+        vCap.setText(full > 0 ? full + " mAh" + (left > 0 && pct >= 0 ? " (" + left + " mAh left)" : "") : "n/a");
     }
 
     private void refreshNetwork() {
@@ -590,6 +621,12 @@ public class MainActivity extends Activity {
         return tv;
     }
 
+    private TextView single(TextView tv) {
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return tv;
+    }
+
     private TextView label(String s) {
         TextView l = text(s.toUpperCase(), 11, t.accent, true);
         l.setLetterSpacing(0.1f);
@@ -638,11 +675,9 @@ public class MainActivity extends Activity {
         c.setBackground(round(24, t.surface));
         c.addView(label(label));
         Tile tl = new Tile();
-        tl.val = text("…", 24, t.on, true);
-        tl.val.setSingleLine(true);
+        tl.val = single(text("…", 24, t.on, true));
         c.addView(tl.val);
-        tl.sub = text("", 12, t.dim, false);
-        tl.sub.setSingleLine(true);
+        tl.sub = single(text("", 12, t.dim, false));
         c.addView(tl.sub);
         if (sparkMax >= 0) {
             tl.spark = new Spark(this, t.accent, sparkMax);
@@ -679,7 +714,7 @@ public class MainActivity extends Activity {
     private LinearLayout card(String title) {
         TextView hdr = text(title.toUpperCase(), 12, t.dim, true);
         hdr.setLetterSpacing(0.08f);
-        hdr.setPadding(dp(14), dp(20), 0, dp(6));
+        hdr.setPadding(dp(18), dp(20), dp(18), dp(6));
         page.addView(hdr);
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
@@ -695,12 +730,17 @@ public class MainActivity extends Activity {
     private TextView row(LinearLayout c, String k, String v) {
         divider(c);
         LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, dp(10), 0, dp(10));
         TextView a = text(k, 15, t.dim, false);
+        a.setMaxWidth(getResources().getDisplayMetrics().widthPixels / 2);
         TextView b = text(v == null || v.trim().isEmpty() ? "n/a" : v, 15, t.on, false);
-        b.setGravity(Gravity.END);
-        r.addView(a, new LinearLayout.LayoutParams(0, -2, 1f));
-        r.addView(b, new LinearLayout.LayoutParams(0, -2, 1.5f));
+        b.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        b.setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY);
+        r.addView(a, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, -2, 1f);
+        bl.leftMargin = dp(16);
+        r.addView(b, bl);
         c.addView(r);
         if (page == pages[1]) report.add(new Object[]{k, b});
         return b;
@@ -936,6 +976,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // The Quick Settings tile may have changed the overlay while we were away
+        if (ovSwitch != null && Overlay.allowed(this)) ovSwitch.setChecked(p.getBoolean("ov", false));
         // Returning from the overlay-permission screen: switch it on if granted
         String pk = p.getString("ov_pending_key", null);
         if (pk != null) {

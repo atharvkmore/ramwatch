@@ -186,6 +186,27 @@ final class Stats {
         }
     }
 
+    private static int design = -2;
+
+    // Design capacity in mAh, for phones whose charge counter is missing; 0 when unknown
+    static int designMah(Context c) {
+        if (design != -2) return design;
+        design = 0;
+        for (String f : new String[]{"charge_full_design", "charge_full"}) {
+            int v = Drain.counterMah(readLong("/sys/class/power_supply/battery/" + f));
+            if (v >= 500 && v <= 40_000) return design = v;
+        }
+        try { // Android's own power profile (hidden API; may be blocked)
+            Class<?> pp = Class.forName("com.android.internal.os.PowerProfile");
+            Object o = pp.getConstructor(Context.class).newInstance(c);
+            double v = (Double) pp.getMethod("getBatteryCapacity").invoke(o);
+            if (v >= 500 && v <= 40_000) design = (int) v;
+        } catch (Throwable ignored) { }
+        return design;
+    }
+
+    static boolean plugged(Intent b) { return b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0; }
+
     static long[] storage() {
         StatFs s = new StatFs(Environment.getDataDirectory().getPath());
         return new long[]{s.getTotalBytes(), s.getAvailableBytes()};

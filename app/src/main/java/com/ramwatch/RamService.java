@@ -29,8 +29,9 @@ public class RamService extends Service {
     private Overlay overlay;
 
     // Battery drain rate and alerts, driven by Android's battery broadcasts (no polling)
-    private long drT0, hotAt;
-    private int drL0 = -1, ticks;
+    private long hotAt;
+    private int ticks;
+    private final Drain.Window dw = new Drain.Window();
     private final BroadcastReceiver batRx = new BroadcastReceiver() {
         public void onReceive(Context c, Intent b) { onBattery(b); }
     };
@@ -109,22 +110,24 @@ public class RamService extends Service {
         IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
         f.addAction(Intent.ACTION_SCREEN_OFF);
         registerReceiver(screen, f);
+        // Resume a drain window saved by an earlier run, unless it is too old to trust
+        long t0 = p.getLong("dw_t", 0);
+        if (System.currentTimeMillis() - t0 < 3 * 3_600_000L) { dw.l0 = p.getInt("dw_l", -1); dw.t0 = t0; }
         registerReceiver(batRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
     }
 
     private void onBattery(Intent b) {
         int pct = Stats.batPct(b);
         if (pct < 0) return;
-        boolean plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        boolean plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0 || Stats.charging(b);
         long now = System.currentTimeMillis();
 
-        // Drain rate: % lost per hour while unplugged, over a recent window of at least 10 minutes
-        if (plugged) drL0 = -1;
-        else if (drL0 < 0 || pct > drL0) { drL0 = pct; drT0 = now; }
-        else if (drL0 - pct >= 2 && now - drT0 >= 10 * 60_000L) {
-            p.edit().putFloat("dr", (drL0 - pct) * 3_600_000f / (now - drT0)).putLong("dr_at", now).apply();
-            if (now - drT0 > 2 * 3_600_000L) { drL0 = pct; drT0 = now; }
-        }
+        // Drain rate: % lost per hour while unplugged. The window is saved so a service restart doesn't lose it.
+        int l0 = dw.l0;
+        long t0 = dw.t0;
+        if (dw.update(pct, plugged, now))
+            p.edit().putFloat("dr", dw.rate).putLong("dr_at", dw.at).apply();
+        if (dw.l0 != l0 || dw.t0 != t0) p.edit().putInt("dw_l", dw.l0).putLong("dw_t", dw.t0).apply();
 
         // Charge limit alert, once per charge
         if (p.getBoolean("al_chg", false)) {
