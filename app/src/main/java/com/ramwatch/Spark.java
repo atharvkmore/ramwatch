@@ -4,18 +4,22 @@ import android.content.Context;
 import android.graphics.*;
 import android.view.View;
 
-// Tiny live graph of the last 60 samples. Drawn with a Path; no libraries.
+// Tiny live graph of the last N samples (60 by default). Drawn with a Path; no libraries.
 final class Spark extends View {
-    private static final int N = 60;
-    private final float[] v = new float[N];
+    private final int N;
+    private final float[] v;
     private int n, head;
     private final float fixedMax;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path(), area = new Path();
     private int color;
 
-    Spark(Context c, int color, float fixedMax) {
+    Spark(Context c, int color, float fixedMax) { this(c, color, fixedMax, 60); }
+
+    Spark(Context c, int color, float fixedMax, int samples) {
         super(c);
+        N = Math.max(2, samples);
+        v = new float[N];
         this.fixedMax = fixedMax;
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeWidth(2f * c.getResources().getDisplayMetrics().density);
@@ -36,6 +40,13 @@ final class Spark extends View {
         v[head] = Math.max(0, x);
         head = (head + 1) % N;
         if (n < N) n++;
+        invalidate();
+    }
+
+    // Replace everything with these values (oldest first); the newest N are kept
+    void setValues(float[] vals) {
+        n = 0; head = 0;
+        for (int i = Math.max(0, vals.length - N); i < vals.length; i++) { v[head] = Math.max(0, vals[i]); head = (head + 1) % N; n++; }
         invalidate();
     }
 

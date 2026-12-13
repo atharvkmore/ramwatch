@@ -46,6 +46,14 @@ final class Drain {
         return "about " + (m / 60) + " h " + (m % 60) + " min";
     }
 
+    // Elapsed time, e.g. "3 h 10 min" or "25 min"
+    static String hm(long ms) {
+        long m = Math.max(0, ms) / 60_000L;
+        return m < 60 ? m + " min" : (m / 60) + " h " + (m % 60) + " min";
+    }
+
+    static String shortRate(float r) { return String.format(Locale.US, r < 10 ? "%.1f%%/h" : "%.0f%%/h", r); }
+
     static String rate(float r) { return String.format(Locale.US, r < 10 ? "%.1f%% per hour" : "%.0f%% per hour", r); }
 
     // Smooths a noisy reading (exponential moving average)
@@ -56,6 +64,72 @@ final class Drain {
         Smooth(float k) { this.k = k; }
         float add(float x) { v = has ? v + k * (x - v) : x; has = true; return v; }
         void reset() { has = false; v = 0; }
+    }
+
+    // Time on battery since the last unplug, split by screen on and screen off.
+    // Each 1% the level drops is counted against whatever the screen was doing at the time.
+    static final class Session {
+        boolean on;            // true while unplugged and tracking
+        boolean screenOn = true;
+        long since, lastT, onMs, offMs;
+        int startPct = -1, lastPct = -1, onDrop, offDrop;
+
+        void start(int pct, long now) {
+            on = true; since = now; lastT = now; startPct = pct; lastPct = pct;
+            onMs = 0; offMs = 0; onDrop = 0; offDrop = 0;
+        }
+
+        // Charging ends the session; its numbers are kept to show as "last time on battery"
+        void stop(long now) { if (on) { accrue(now); on = false; } }
+
+        private void accrue(long now) {
+            if (on && now > lastT) { if (screenOn) onMs += now - lastT; else offMs += now - lastT; }
+            lastT = now;
+        }
+
+        void screen(boolean isOn, long now) { accrue(now); screenOn = isOn; }
+
+        // Feed the battery level. Returns true when something worth saving changed.
+        boolean level(int pct, boolean plugged, long now) {
+            if (pct < 0) return false;
+            if (plugged) { boolean was = on; stop(now); return was; }
+            if (!on || pct > lastPct + 1) { start(pct, now); return true; } // new unplug, or it charged while we weren't looking
+            accrue(now);
+            if (pct >= lastPct) return false;
+            if (screenOn) onDrop += lastPct - pct; else offDrop += lastPct - pct;
+            lastPct = pct;
+            return true;
+        }
+
+        long onMs(long now) { return onMs + (on && screenOn && now > lastT ? now - lastT : 0); }
+        long offMs(long now) { return offMs + (on && !screenOn && now > lastT ? now - lastT : 0); }
+        int used() { return onDrop + offDrop; }
+
+        // Average % per hour over the whole session; 0 until at least 2% has gone
+        float rate(long now) {
+            long ms = onMs(now) + offMs(now);
+            return used() < 2 || ms < 60_000L ? 0 : used() * 3_600_000f / ms;
+        }
+
+        static float rate(int drop, long ms) { return drop <= 0 || ms < 60_000L ? 0 : drop * 3_600_000f / ms; }
+    }
+
+    // Battery level history as comma-separated values, oldest first, at most max entries
+    static String appendHistory(String csv, int pct, int max) {
+        String s = csv == null || csv.isEmpty() ? String.valueOf(pct) : csv + "," + pct;
+        int n = 1;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == ',') n++;
+        while (n-- > max) s = s.substring(s.indexOf(',') + 1);
+        return s;
+    }
+
+    static float[] parseHistory(String csv) {
+        if (csv == null || csv.isEmpty()) return new float[0];
+        String[] a = csv.split(",");
+        float[] f = new float[a.length];
+        int k = 0;
+        for (String x : a) { try { f[k] = Integer.parseInt(x.trim()); k++; } catch (NumberFormatException ignored) { } }
+        return k == f.length ? f : java.util.Arrays.copyOf(f, k);
     }
 
     // Measured drain: % lost per hour while unplugged, over a window of at least 10 minutes and 2%.

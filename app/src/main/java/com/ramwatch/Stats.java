@@ -205,6 +205,17 @@ final class Stats {
         return design;
     }
 
+    // Battery current in mA: instant reading, else the average, else the kernel's own file; 0 when unknown
+    static int currentMa(BatteryManager bm) {
+        int ma = Drain.currentMa(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        if (ma == 0) ma = Drain.currentMa(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE));
+        if (ma == 0) {
+            long v = readLong("/sys/class/power_supply/battery/current_now");
+            if (v != -1 && Math.abs(v) < Integer.MAX_VALUE) ma = Drain.currentMa((int) v);
+        }
+        return ma;
+    }
+
     static boolean plugged(Intent b) { return b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0; }
 
     static long[] storage() {

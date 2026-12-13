@@ -32,6 +32,10 @@ public class RamService extends Service {
     private long hotAt;
     private int ticks;
     private final Drain.Window dw = new Drain.Window();
+    private final Drain.Session ss = new Drain.Session();
+    private boolean ssResync; // first reading after a restart: the drop while we were away isn't counted
+    static final int HISTORY = 144;            // 24 hours of 10-minute samples
+    static final long HISTORY_STEP = 10 * 60_000L;
     private final BroadcastReceiver batRx = new BroadcastReceiver() {
         public void onReceive(Context c, Intent b) { onBattery(b); }
     };
@@ -73,8 +77,10 @@ public class RamService extends Service {
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         public void onReceive(Context c, Intent i) {
             h.removeCallbacks(tick);
-            if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) h.post(tick);
-            else setFps(false);
+            boolean on = Intent.ACTION_SCREEN_ON.equals(i.getAction());
+            if (on) h.post(tick); else setFps(false);
+            ss.screen(on, System.currentTimeMillis());
+            saveSession();
         }
     };
 
@@ -113,6 +119,7 @@ public class RamService extends Service {
         // Resume a drain window saved by an earlier run, unless it is too old to trust
         long t0 = p.getLong("dw_t", 0);
         if (System.currentTimeMillis() - t0 < 3 * 3_600_000L) { dw.l0 = p.getInt("dw_l", -1); dw.t0 = t0; }
+        loadSession();
         registerReceiver(batRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
     }
 
@@ -128,6 +135,12 @@ public class RamService extends Service {
         if (dw.update(pct, plugged, now))
             p.edit().putFloat("dr", dw.rate).putLong("dr_at", dw.at).apply();
         if (dw.l0 != l0 || dw.t0 != t0) p.edit().putInt("dw_l", dw.l0).putLong("dw_t", dw.t0).apply();
+        if (ssResync && !plugged && ss.on && pct <= ss.lastPct) ss.lastPct = pct;
+        ssResync = false;
+        if (ss.level(pct, plugged, now)) saveSession();
+        // Level history for the 24-hour graph
+        if (now - p.getLong("lh_t", 0) >= HISTORY_STEP || now < p.getLong("lh_t", 0))
+            p.edit().putString("lh", Drain.appendHistory(p.getString("lh", ""), pct, HISTORY)).putLong("lh_t", now).apply();
 
         // Charge limit alert, once per charge
         if (p.getBoolean("al_chg", false)) {
@@ -144,6 +157,29 @@ public class RamService extends Service {
             hotAt = now;
             alert(3, "Your phone is running hot", "Battery is at " + Stats.fmt1(t) + "°C. Closing games or heavy apps helps it cool down.");
         }
+    }
+
+    private void loadSession() {
+        ss.on = p.getBoolean("ss_on", false);
+        ss.since = p.getLong("ss_since", 0);
+        ss.onMs = p.getLong("ss_onms", 0);
+        ss.offMs = p.getLong("ss_offms", 0);
+        ss.startPct = p.getInt("ss_sp", -1);
+        ss.lastPct = p.getInt("ss_lp", -1);
+        ss.onDrop = p.getInt("ss_ond", 0);
+        ss.offDrop = p.getInt("ss_offd", 0);
+        // Time while the service wasn't running is unknown, so it isn't counted
+        ss.lastT = System.currentTimeMillis();
+        ss.screenOn = ((PowerManager) getSystemService(POWER_SERVICE)).isInteractive();
+        ssResync = true;
+    }
+
+    private void saveSession() {
+        long now = System.currentTimeMillis();
+        p.edit().putBoolean("ss_on", ss.on).putLong("ss_since", ss.since)
+                .putLong("ss_onms", ss.onMs(now)).putLong("ss_offms", ss.offMs(now))
+                .putInt("ss_sp", ss.startPct).putInt("ss_lp", ss.lastPct)
+                .putInt("ss_ond", ss.onDrop).putInt("ss_offd", ss.offDrop).putLong("ss_at", now).apply();
     }
 
     private void alert(int id, String title, String text) {
@@ -283,6 +319,7 @@ public class RamService extends Service {
 
     @Override public void onDestroy() {
         running = false;
+        saveSession();
         h.removeCallbacks(tick);
         setFps(false);
         overlay.hide();

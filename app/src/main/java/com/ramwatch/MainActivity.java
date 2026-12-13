@@ -39,7 +39,10 @@ public class MainActivity extends Activity {
 
     private TextView vUp, vSto, vCpuTemp, vGpuLoad, vBatStat, vBatHealth, vBatV, vBatCur, vBatTech,
             vNetType, vOp, vBwD, vBwU, vRx, vTx, vWifiSig, vWifiLink, vWifiFreq, vCellSig,
-            ramBig, ramSub, batTempVal, batTempSub, vDrain, vLeft, vAvg, vCap, vDayWifi, vDayMob, vDayTot;
+            ramBig, ramSub, batTempVal, batTempSub, vDrain, vLeft, vAvg, vCap, vDayWifi, vDayMob, vDayTot,
+            vSesTot, vSesOn, vSesOff, vHistNote;
+    private Spark histSpark;
+    private String histShown;
     private final Drain.Smooth curSmooth = new Drain.Smooth(0.15f);
     private int lastPlugState = -1;
     private TextView[] vCore;
@@ -317,6 +320,21 @@ public class MainActivity extends Activity {
         vLeft = row(c, "Time left");
         vAvg = row(c, "Measured average");
         note(c, "Drain rate is live, from the current the battery reports. The measured average needs RAM Watch pinned and a 2% drop.");
+
+        c = card("Time on battery");
+        vSesTot = row(c, "Since unplugged");
+        vSesOn = row(c, "Screen on");
+        vSesOff = row(c, "Screen off");
+        note(c, "Each 1% used is counted against whether the screen was on or off. Tracked while RAM Watch is pinned.");
+
+        c = card("Battery level, last 24 hours");
+        histSpark = new Spark(this, t.accent, 100, RamService.HISTORY);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1, dp(72));
+        hl.topMargin = dp(8);
+        c.addView(histSpark, hl);
+        vHistNote = text("", 12, t.dim, false);
+        vHistNote.setPadding(0, dp(6), 0, dp(4));
+        c.addView(vHistNote);
         c = card("Details");
         vBatStat = row(c, "Status");
         vBatHealth = row(c, "Health");
@@ -453,8 +471,8 @@ public class MainActivity extends Activity {
         int used = (int) ((mi.totalMem - mi.availMem) * 100 / mi.totalMem);
         int rc = t.level(used, 70, 90);
         ramRing.set(used, used + "%", "used", rc);
-        ramBig.setText(Stats.gb(mi.availMem) + " free");
-        ramSub.setText("of " + Stats.gb(mi.totalMem) + (mi.lowMemory ? " · memory is low" : ""));
+        ramBig.setText(Stats.gb(mi.availMem));
+        ramSub.setText("free of " + Stats.gb(mi.totalMem) + (mi.lowMemory ? " · memory is low" : ""));
         ramSpark.setColor(rc);
         ramSpark.add(used);
         int l = Stats.cpuLoad();
@@ -463,7 +481,7 @@ public class MainActivity extends Activity {
         Intent bi = Stats.battery(this);
         if (bi != null) {
             int pct = Stats.batPct(bi);
-            set(tBat, pct + "%", Stats.status(bi) + " · " + Stats.fmt1(Stats.batTemp(bi)) + "°C", pct, batColor(pct));
+            set(tBat, pct + "%", Stats.fmt1(Stats.batTemp(bi)) + "°C" + (Stats.charging(bi) ? " · charging" : ""), pct, batColor(pct));
         }
         net.sample();
         set(tNet, Stats.shortSpeed(net.down) + "/s", "↑ " + Stats.speed(net.up), net.down, t.accent);
@@ -500,7 +518,7 @@ public class MainActivity extends Activity {
         batTempSpark.add(tp);
 
         boolean plugged = Stats.plugged(bi) || chg;
-        int ma = Drain.currentMa(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        int ma = Stats.currentMa(bm);
         int left = Drain.counterMah(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER));
         int full = Drain.fullMah(left, pct);
         if (full == 0) { full = Stats.designMah(this); if (full > 0 && pct >= 0) left = full * pct / 100; }
@@ -508,6 +526,30 @@ public class MainActivity extends Activity {
         if (plugState != lastPlugState) { curSmooth.reset(); lastPlugState = plugState; }
         int sma = ma > 0 ? Math.round(curSmooth.add(ma)) : 0;
         float live = Drain.pctPerHour(sma, full);
+
+        // Time on battery, screen on / off (saved by the service; the time since its last save is added here)
+        long now = System.currentTimeMillis();
+        boolean sOn = p.getBoolean("ss_on", false);
+        long onMs = p.getLong("ss_onms", 0) + (sOn && RamService.running ? Math.max(0, now - p.getLong("ss_at", now)) : 0);
+        long offMs = p.getLong("ss_offms", 0);
+        int ond = p.getInt("ss_ond", 0), offd = p.getInt("ss_offd", 0);
+        float sesRate = sOn ? Drain.Session.rate(ond + offd, onMs + offMs) : 0;
+        if (p.getLong("ss_since", 0) == 0) {
+            String m = RamService.running ? (plugged ? "Starts when you unplug" : "Starting…") : "Pin RAM Watch to track";
+            vSesTot.setText(m); vSesOn.setText("—"); vSesOff.setText("—");
+        } else {
+            vSesTot.setText(Drain.hm(onMs + offMs) + " · " + (ond + offd) + "% used" + (sOn ? "" : " (last time)"));
+            vSesOn.setText(part(onMs, ond));
+            vSesOff.setText(part(offMs, offd));
+        }
+        String lh = p.getString("lh", "");
+        if (!lh.equals(histShown)) {
+            histShown = lh;
+            float[] hv = Drain.parseHistory(lh);
+            histSpark.setValues(hv);
+            vHistNote.setText(hv.length < 2 ? (RamService.running ? "Recording: a point every 10 minutes." : "Pin RAM Watch to record the level.")
+                    : "Lowest " + (int) min(hv) + "%, highest " + (int) max(hv) + "%. A point every 10 minutes while pinned.");
+        }
 
         float avg = p.getFloat("dr", 0);
         boolean recent = System.currentTimeMillis() - p.getLong("dr_at", 0) < 6 * 3_600_000L;
@@ -525,7 +567,7 @@ public class MainActivity extends Activity {
             vDrain.setText("Plugged in, not charging");
             vLeft.setText("—");
         } else {
-            float r = live > 0 ? live : avg > 0 && recent ? avg : 0;
+            float r = live > 0 ? live : avg > 0 && recent ? avg : sesRate;
             if (live > 0) vDrain.setText(Drain.rate(live) + " · " + sma + " mA");
             else if (sma > 0) vDrain.setText(sma + " mA");
             else vDrain.setText(r > 0 ? Drain.rate(r) : RamService.running ? "Measuring…" : "Pin RAM Watch to measure");
@@ -541,6 +583,14 @@ public class MainActivity extends Activity {
         vBatCur.setText(ma == 0 ? "n/a" : ma + " mA" + (chg ? " (charging)" : plugged ? "" : " (discharging)"));
         vCap.setText(full > 0 ? full + " mAh" + (left > 0 && pct >= 0 ? " (" + left + " mAh left)" : "") : "n/a");
     }
+
+    private static String part(long ms, int drop) {
+        float r = Drain.Session.rate(drop, ms);
+        return Drain.hm(ms) + " · " + drop + "%" + (r > 0 ? " · " + Drain.shortRate(r) : "");
+    }
+
+    private static float min(float[] a) { float m = Float.MAX_VALUE; for (float x : a) m = Math.min(m, x); return m; }
+    private static float max(float[] a) { float m = 0; for (float x : a) m = Math.max(m, x); return m; }
 
     private void refreshNetwork() {
         net.sample();
